@@ -41,6 +41,8 @@ Placement (physical pixels, virtual-desktop coordinates):
 Options:
   --title TEXT       Pick the window whose title contains TEXT instead of
                      matching by process (for launchers / single-instance apps)
+  --exe NAME         The window belongs to program NAME (e.g. Discord.exe), not
+                     to PROGRAM: for launchers that start the real app and exit
   --timeout SECS     How long to wait for the window to appear (default 20)
   --settle MS        Keep re-applying the placement for this long after the
                      window appears, in case the app moves itself (default 2000)
@@ -59,6 +61,7 @@ struct Opts {
     y: i32,
     size: Option<(i32, i32)>,
     title: Option<String>,
+    exe: Option<String>,
     timeout: Duration,
     settle: Duration,
     frame_fix: bool,
@@ -79,9 +82,11 @@ fn run() -> Result<(), String> {
     dpi_aware();
 
     let before: HashSet<isize> = top_level_windows().into_iter().map(|h| h as isize).collect();
-    let exe_name = Path::new(&opts.program)
-        .file_name()
-        .map(|n| n.to_string_lossy().to_lowercase());
+    let exe_name = opts.exe.clone().or_else(|| {
+        Path::new(&opts.program)
+            .file_name()
+            .map(|n| n.to_string_lossy().to_lowercase())
+    });
 
     let mut child = Command::new(&opts.program)
         .args(&opts.args)
@@ -126,6 +131,7 @@ fn parse_args() -> Result<Opts, String> {
     let mut w = None;
     let mut h = None;
     let mut title = None;
+    let mut exe = None;
     let mut timeout = 20u64;
     let mut settle = 2000u64;
     let mut frame_fix = true;
@@ -154,6 +160,13 @@ fn parse_args() -> Result<Opts, String> {
             "--width" => w = Some(num("--width", val("--width")?)? as i32),
             "--height" => h = Some(num("--height", val("--height")?)? as i32),
             "--title" => title = Some(val("--title")?),
+            "--exe" => {
+                let mut e = val("--exe")?.to_lowercase();
+                if !e.ends_with(".exe") {
+                    e.push_str(".exe");
+                }
+                exe = Some(e);
+            }
             "--timeout" => timeout = num("--timeout", val("--timeout")?)?.max(1) as u64,
             "--settle" => settle = num("--settle", val("--settle")?)?.max(0) as u64,
             "--no-frame-fix" => frame_fix = false,
@@ -189,6 +202,7 @@ fn parse_args() -> Result<Opts, String> {
         y,
         size,
         title: title.map(|t| t.to_lowercase()),
+        exe,
         timeout: Duration::from_secs(timeout),
         settle: Duration::from_millis(settle),
         frame_fix,
