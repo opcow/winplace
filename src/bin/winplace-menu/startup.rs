@@ -82,7 +82,12 @@ impl StartupEntry {
     }
 
     pub fn placed(&self) -> bool {
-        is_winplace(&parse(&self.command, self.expand).target)
+        is_winplace(&self.current().target)
+    }
+
+    /// What it starts now.
+    pub fn current(&self) -> LinkInfo {
+        parse(&self.command, self.expand)
     }
 
     /// "Starts with Windows: Discord".

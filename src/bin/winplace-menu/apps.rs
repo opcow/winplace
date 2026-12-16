@@ -533,6 +533,88 @@ pub fn change(app: App) -> Outcome {
 pub fn undo(app: App) -> Outcome {
     let mut changes = Changes::default();
     let mut backups = Vec::new();
+    undo_into(&app, &mut changes, &mut backups)?;
+    let (done, failed) = finish_undo(changes, backups);
+    forget_old_jump_lists(&app.shortcuts);
+    if done.is_empty() {
+        return Err(report("Nothing was changed.", &done, &failed));
+    }
+    let head = format!("\"{}\" opens the way it did before winplace.", app.name);
+    Ok(Some(report(&head, &done, &failed)))
+}
+
+/// Undo every placed app, asking for administrator rights at most once.
+/// Returns what was put back, and what was not with the reason.
+pub fn undo_all() -> (Vec<String>, Vec<(String, String)>) {
+    let apps = placed_apps();
+    let mut changes = Changes::default();
+    let mut backups = Vec::new();
+    let mut failed = Vec::new();
+    for app in &apps {
+        if let Err(e) = undo_into(app, &mut changes, &mut backups) {
+            failed.extend(app.labels().into_iter().map(|l| (l, e.clone())));
+        }
+        forget_old_jump_lists(&app.shortcuts);
+    }
+    let (done, more) = finish_undo(changes, backups);
+    failed.extend(more);
+    (done, failed)
+}
+
+fn finish_undo(changes: Changes, backups: Vec<(String, PathBuf)>) -> (Vec<String>, Vec<(String, String)>) {
+    let (done, failed) = changes.apply();
+    for (label, backup) in backups {
+        if done.contains(&label) {
+            let _ = std::fs::remove_file(backup);
+        }
+    }
+    (done, failed)
+}
+
+/// Point the placed shortcuts and startup entries that use another copy of
+/// winplace.exe (an older install) at `winplace`. Returns the folders of the
+/// other copies, how many were changed, and what was not with the reason.
+pub fn retarget(winplace: &Path) -> (Vec<PathBuf>, usize, Vec<(String, String)>) {
+    let ours = winplace.display().to_string();
+    let mut dirs: Vec<PathBuf> = Vec::new();
+    let mut other = |target: &str| {
+        let other = !target.eq_ignore_ascii_case(&ours);
+        if let Some(d) = Path::new(target).parent().filter(|_| other) {
+            if !dirs.iter().any(|x| x.as_os_str().eq_ignore_ascii_case(d.as_os_str())) {
+                dirs.push(d.to_path_buf());
+            }
+        }
+        other
+    };
+    let mut changes = Changes::default();
+    for app in placed_apps() {
+        for s in app.shortcuts.iter().filter(|s| s.placed() && other(&s.link.target)) {
+            changes.add(
+                s.label(),
+                needs_admin(&s.path),
+                Op::Rewrite {
+                    file: s.path.clone(),
+                    target: ours.clone(),
+                    args: s.link.args.clone(),
+                    icon: None,
+                    aumid: None,
+                    description: format!("winplace: opens the window {}", describe(&s.link.args)),
+                },
+            );
+        }
+        for e in &app.startup {
+            let cur = e.current();
+            if other(&cur.target) {
+                let value = format!("{} {}", quote(&ours), cur.args);
+                changes.add(e.label(), e.key.needs_admin(), Op::SetRun { key: e.key, name: e.name.clone(), value, expand: false });
+            }
+        }
+    }
+    let (done, failed) = changes.apply();
+    (dirs, done.len(), failed)
+}
+
+fn undo_into(app: &App, changes: &mut Changes, backups: &mut Vec<(String, PathBuf)>) -> Result<(), String> {
     for s in app.shortcuts.iter().filter(|s| s.placed()) {
         let backup = backup_path(&s.path)?;
         if shell::read_link(&backup).is_some_and(|l| !is_winplace(&l.target)) {
@@ -558,18 +640,7 @@ pub fn undo(app: App) -> Outcome {
         changes.add(e.label(), e.key.needs_admin(), Op::SetRun { key: e.key, name: e.name.clone(), value, expand });
         backups.push((e.label(), e.backup_path()?));
     }
-    let (done, failed) = changes.apply();
-    for (label, backup) in backups {
-        if done.contains(&label) {
-            let _ = std::fs::remove_file(backup);
-        }
-    }
-    forget_old_jump_lists(&app.shortcuts);
-    if done.is_empty() {
-        return Err(report("Nothing was changed.", &done, &failed));
-    }
-    let head = format!("\"{}\" opens the way it did before winplace.", app.name);
-    Ok(Some(report(&head, &done, &failed)))
+    Ok(())
 }
 
 /// Undo from a shortcut (its right-click menu): the shortcut's whole app.

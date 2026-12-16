@@ -60,7 +60,13 @@ The taskbar ID comes from the window itself, or from the app's package for Store
 
 Places windows without a terminal, from an icon in the notification area.
 
-Set it up for your account (no administrator rights needed) by double-clicking `winplace-menu.exe`, or by running `winplace-menu --install`. Keep `winplace-menu.exe` and `winplace.exe` in the same folder, and run `--install` again if you move them. Remove it with `winplace-menu --uninstall`; undo your placed apps first if you want their shortcuts back.
+**Install.** Double-click `winplace-menu.exe` and answer **Yes**. It is the only file you need. It installs itself for your account only, in `%LOCALAPPDATA%\Programs\winplace`, with no administrator rights needed. It also copies itself there as `winplace.exe`, which the placed shortcuts start: under that name it runs as `winplace`. It appears in **Settings → Apps → Installed apps**.
+
+- **Update**: double-click a newer `winplace-menu.exe`. It closes the icon, replaces the installed files and starts the icon again. Placed apps keep working, including one that is starting at that moment.
+- **Moving from an older copy**: if placed apps use a `winplace.exe` somewhere else, such as a copy from before there was an installer, installing points them at the installed copy and tells you which folder you can delete. All-users shortcuts need administrator rights for this, so Windows asks once.
+- **Uninstall**: in **Settings → Apps → Installed apps**, or with `winplace-menu --uninstall`. It first puts every placed app's shortcuts and startup entries back the way they were. If some can't be put back, it lists them and asks before going on, because they won't work without winplace. Then it removes the icon, the menu items and the installed files.
+
+The exe isn't code-signed, so the first time you run a download Windows may say "Windows protected your PC": choose **More info**, then **Run anyway**.
 
 **The icon.** Click it (left or right) for its menu. On Windows 11 it may be hidden behind the **^** arrow by the clock; drag it onto the taskbar to keep it in view.
 
@@ -79,7 +85,7 @@ How it works:
 - **Starting with Windows**: if the app starts at sign-in from a registry Run entry, that entry is changed too, so the window opens in its place at startup as well. A Run entry is the kind of entry Discord, Spotify and Steam use, and it is listed as "Starts with Windows". It then waits up to 120 seconds for the window and shows no error, because startup can be slow. Entries that start the app minimized or in the tray (`--minimized`, `-silent` and similar) are left alone, and the prompt lists them as not changed. Entries for all users need administrator rights, like all-users shortcuts. Apps in the Startup folder are covered by the shortcut rules.
 - **App updates**: some apps, Discord among them, rewrite their own shortcut or startup entry when they update or when you change their "open at startup" setting. If the window stops opening in its place, choose **Change position…** again.
 - **Backups**: the original shortcuts and startup commands are kept in `%LOCALAPPDATA%\winplace\backups` until you undo.
-- **Old taskbar menus**: earlier versions added items to pinned apps' jump lists. `--install` removes them.
+- **Old taskbar menus**: earlier versions added items to pinned apps' jump lists. Installing removes them.
 
 ## Build
 
@@ -87,4 +93,6 @@ How it works:
 cargo build --release
 ```
 
-The programs are written to `target\release\`: `winplace.exe`, `winplace-capture.exe` and `winplace-menu.exe`. Windows only.
+The programs are written to `target\release\`: `winplace.exe`, `winplace-capture.exe` and `winplace-menu.exe`. Windows only. To hand winplace to someone, `winplace-menu.exe` is all they need: it includes `winplace`.
+
+The build gives the programs winplace's icon and version details with the Windows SDK's resource compiler (`rc.exe`). Without the SDK they build without them, with a warning.

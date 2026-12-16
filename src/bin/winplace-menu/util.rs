@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 
 use windows_sys::Win32::Foundation::{CloseHandle, ERROR_CANCELLED, GetLastError};
 use windows_sys::Win32::System::Registry::{
-    HKEY, HKEY_CURRENT_USER, KEY_WRITE, REG_OPTION_NON_VOLATILE, REG_SZ, RRF_RT_REG_SZ,
+    HKEY, HKEY_CURRENT_USER, KEY_WRITE, REG_DWORD, REG_OPTION_NON_VOLATILE, REG_SZ, RRF_RT_REG_SZ,
     RegCloseKey, RegCreateKeyExW, RegDeleteKeyValueW, RegDeleteTreeW, RegGetValueW, RegSetValueExW,
 };
 use windows_sys::Win32::System::Threading::{GetExitCodeProcess, INFINITE, WaitForSingleObject};
@@ -61,9 +61,17 @@ pub fn show(outcome: Outcome) -> i32 {
 // ---------------------------------------------------------------- registry (HKCU)
 
 pub fn reg_set(key: &str, name: &str, value: &str) -> Result<(), String> {
+    let v = wide(value);
+    reg_write(key, name, REG_SZ, v.as_ptr() as *const u8, (v.len() * 2) as u32)
+}
+
+pub fn reg_set_dword(key: &str, name: &str, value: u32) -> Result<(), String> {
+    reg_write(key, name, REG_DWORD, &value as *const u32 as *const u8, 4)
+}
+
+fn reg_write(key: &str, name: &str, kind: u32, data: *const u8, len: u32) -> Result<(), String> {
     let k = wide(key);
     let n = wide(name);
-    let v = wide(value);
     unsafe {
         let mut h: HKEY = std::ptr::null_mut();
         let r = RegCreateKeyExW(
@@ -84,9 +92,9 @@ pub fn reg_set(key: &str, name: &str, value: &str) -> Result<(), String> {
             h,
             if name.is_empty() { std::ptr::null() } else { n.as_ptr() },
             0,
-            REG_SZ,
-            v.as_ptr() as *const u8,
-            (v.len() * 2) as u32,
+            kind,
+            data,
+            len,
         );
         RegCloseKey(h);
         if r != 0 {
