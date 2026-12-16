@@ -1,4 +1,4 @@
-//! Win32 helpers shared by winplace and winplace-capture.
+//! Win32 helpers shared by winplace, winplace-capture and winplace-menu.
 #![allow(dead_code)]
 
 use std::ffi::OsString;
@@ -18,8 +18,9 @@ use windows_sys::Win32::UI::HiDpi::{
     SetProcessDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    EnumWindows, GetWindow, GetWindowRect, GetWindowTextLengthW, GetWindowTextW,
-    GetWindowThreadProcessId, IsWindowVisible, GW_OWNER,
+    EnumWindows, GetWindow, GetWindowLongPtrW, GetWindowRect, GetWindowTextLengthW, GetWindowTextW,
+    GetWindowThreadProcessId, IsWindowVisible, GWL_EXSTYLE, GW_OWNER, WS_EX_LAYERED, WS_EX_TOOLWINDOW,
+    WS_EX_TRANSPARENT,
 };
 
 pub const EMPTY: RECT = RECT { left: 0, top: 0, right: 0, bottom: 0 };
@@ -40,10 +41,16 @@ pub fn top_level_windows() -> Vec<HWND> {
     v
 }
 
-/// A visible, unowned top-level window with a title and a real size.
+/// A visible, unowned top-level window with a title and a real size: not a
+/// tool window or a click-through overlay (such as Discord's game overlay).
 pub fn is_candidate(hwnd: HWND) -> bool {
     unsafe {
         if IsWindowVisible(hwnd) == 0 || !GetWindow(hwnd, GW_OWNER).is_null() {
+            return false;
+        }
+        let ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE) as u32;
+        let click_through = WS_EX_LAYERED | WS_EX_TRANSPARENT;
+        if ex & WS_EX_TOOLWINDOW != 0 || ex & click_through == click_through {
             return false;
         }
         if GetWindowTextLengthW(hwnd) == 0 {

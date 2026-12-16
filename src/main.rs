@@ -46,6 +46,8 @@ Options:
   --timeout SECS     How long to wait for the window to appear (default 20)
   --settle MS        Keep re-applying the placement for this long after the
                      window appears, in case the app moves itself (default 2000)
+  --quiet            Show no message on errors, such as no window appearing
+                     (for programs started with Windows)
   --no-frame-fix     Position the raw window rect, including Windows 10/11's
                      invisible resize borders, instead of the visible frame
   --help             Show this message
@@ -72,7 +74,10 @@ struct Opts {
 
 fn main() {
     if let Err(msg) = run() {
-        message_box(&msg, true);
+        let quiet = std::env::args().skip(1).take_while(|a| a != "--").any(|a| a == "--quiet");
+        if !quiet {
+            message_box(&msg, true);
+        }
         std::process::exit(1);
     }
 }
@@ -171,6 +176,7 @@ fn parse_args() -> Result<Opts, String> {
             "--settle" => settle = num("--settle", val("--settle")?)?.max(0) as u64,
             "--no-frame-fix" => frame_fix = false,
             "--maximize" => maximize = true,
+            "--quiet" => {} // read by main
             "--" => {
                 rest.extend(it.by_ref());
                 break;

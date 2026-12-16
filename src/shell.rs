@@ -3,11 +3,18 @@
 //! The AppUserModelID is what the taskbar groups buttons by. A pinned shortcut
 //! with the same ID as an app's windows shares one taskbar button with them.
 
+#![allow(dead_code)]
+
 use std::path::{Path, PathBuf};
 
 use windows::core::{Interface, HSTRING, PCWSTR, PWSTR};
 use windows::Win32::Foundation::{CloseHandle, HWND};
-use windows::Win32::Storage::EnhancedStorage::PKEY_AppUserModel_ID;
+use windows::Win32::Foundation::PROPERTYKEY;
+use windows::Win32::Storage::EnhancedStorage::{PKEY_AppUserModel_ID, PKEY_Title};
+use windows::Win32::UI::Shell::Common::{IObjectArray, IObjectCollection};
+use windows::Win32::UI::Shell::{
+    DestinationList, EnumerableObjectCollection, ICustomDestinationList, KDC_RECENT,
+};
 use windows::Win32::Storage::Packaging::Appx::GetApplicationUserModelId;
 use windows::Win32::System::Com::StructuredStorage::{PropVariantToStringAlloc, PROPVARIANT};
 use windows::Win32::System::Com::{
@@ -26,6 +33,7 @@ pub fn com_init() {
 }
 
 /// What we need to know about an existing shortcut.
+#[derive(Clone, Default)]
 pub struct LinkInfo {
     pub target: String,
     pub args: String,
@@ -130,19 +138,167 @@ pub fn write_link(file: &Path, l: &NewLink) -> windows::core::Result<()> {
             link.SetIconLocation(PCWSTR(p.as_ptr()), idx)?;
         }
         if let Some(id) = l.aumid {
-            let id = w(id);
-            let store: IPropertyStore = link.cast()?;
-            // Borrow the HSTRING's buffer; the property store copies it.
-            // PROPVARIANT's Drop would PropVariantClear (free) that borrowed
-            // buffer, so it must never run here.
-            let mut pv = std::mem::ManuallyDrop::new(PROPVARIANT::default());
-            (*pv.Anonymous.Anonymous).vt = VT_LPWSTR;
-            (*pv.Anonymous.Anonymous).Anonymous.pwszVal = PWSTR(id.as_ptr() as *mut u16);
-            store.SetValue(&PKEY_AppUserModel_ID, &*pv)?;
-            store.Commit()?;
+            set_aumid(&link, id)?;
         }
         let name = HSTRING::from(file.as_os_str());
         link.cast::<IPersistFile>()?.Save(PCWSTR(name.as_ptr()), true)?;
+    }
+    Ok(())
+}
+
+unsafe fn set_aumid(link: &IShellLinkW, id: &str) -> windows::core::Result<()> {
+    unsafe { set_string_prop(link, &PKEY_AppUserModel_ID, id) }
+}
+
+unsafe fn set_string_prop(link: &IShellLinkW, key: &PROPERTYKEY, value: &str) -> windows::core::Result<()> {
+    let value = HSTRING::from(value);
+    let store: IPropertyStore = link.cast()?;
+    // Borrow the HSTRING's buffer; the property store copies it.
+    // PROPVARIANT's Drop would PropVariantClear (free) that borrowed
+    // buffer, so it must never run here.
+    unsafe {
+        let mut pv = std::mem::ManuallyDrop::new(PROPVARIANT::default());
+        (*pv.Anonymous.Anonymous).vt = VT_LPWSTR;
+        (*pv.Anonymous.Anonymous).Anonymous.pwszVal = PWSTR(value.as_ptr() as *mut u16);
+        store.SetValue(key, &*pv)?;
+        store.Commit()
+    }
+}
+
+/// One entry in the Tasks section of a jump list (the taskbar's right-click menu).
+pub struct Task<'a> {
+    pub title: &'a str,
+    pub program: &'a str,
+    pub args: &'a str,
+    pub icon: Option<(&'a str, i32)>,
+}
+
+/// Replace the jump list of every taskbar button with this taskbar ID.
+pub fn set_jump_list(aumid: &str, tasks: &[Task]) -> windows::core::Result<()> {
+    unsafe {
+        let list: ICustomDestinationList =
+            CoCreateInstance(&DestinationList, None, CLSCTX_INPROC_SERVER)?;
+        let id = HSTRING::from(aumid);
+        list.SetAppID(PCWSTR(id.as_ptr()))?;
+        let mut min_slots = 0u32;
+        let _removed: IObjectArray = list.BeginList(&mut min_slots)?;
+        let items: IObjectCollection =
+            CoCreateInstance(&EnumerableObjectCollection, None, CLSCTX_INPROC_SERVER)?;
+        for t in tasks {
+            let link: IShellLinkW = CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER)?;
+            let p = HSTRING::from(t.program);
+            link.SetPath(PCWSTR(p.as_ptr()))?;
+            let a = HSTRING::from(t.args);
+            link.SetArguments(PCWSTR(a.as_ptr()))?;
+            if let Some((path, idx)) = t.icon {
+                let ip = HSTRING::from(path);
+                link.SetIconLocation(PCWSTR(ip.as_ptr()), idx)?;
+            }
+            set_string_prop(&link, &PKEY_Title, t.title)?;
+            items.AddObject(&link)?;
+        }
+        list.AddUserTasks(&items.cast::<IObjectArray>()?)?;
+        // An app without a list of its own shows recent files; keep them.
+        let _ = list.AppendKnownCategory(KDC_RECENT);
+        list.CommitList()
+    }
+}
+
+pub fn delete_jump_list(aumid: &str) {
+    unsafe {
+        if let Ok(list) =
+            CoCreateInstance::<_, ICustomDestinationList>(&DestinationList, None, CLSCTX_INPROC_SERVER)
+        {
+            let id = HSTRING::from(aumid);
+            let _ = list.DeleteList(PCWSTR(id.as_ptr()));
+        }
+    }
+}
+
+/// Who wrote the jump list for this taskbar ID.
+#[derive(PartialEq)]
+pub enum JumpListOwner {
+    None,
+    Us,
+    App,
+}
+
+/// Windows keeps each custom jump list in a file named after a CRC-64 of the
+/// upper-case taskbar ID. A list we wrote names winplace-menu.exe in its tasks.
+pub fn jump_list_owner(aumid: &str) -> JumpListOwner {
+    let Some(appdata) = std::env::var_os("APPDATA") else { return JumpListOwner::None };
+    let mut crc = u64::MAX;
+    for b in aumid.to_uppercase().encode_utf16().flat_map(u16::to_le_bytes) {
+        crc ^= b as u64;
+        for _ in 0..8 {
+            crc = if crc & 1 != 0 { (crc >> 1) ^ 0x92C6_4265_D321_39A4 } else { crc >> 1 };
+        }
+    }
+    let file = PathBuf::from(appdata)
+        .join(r"Microsoft\Windows\Recent\CustomDestinations")
+        .join(format!("{crc:x}.customDestinations-ms"));
+    let Ok(bytes) = std::fs::read(file) else { return JumpListOwner::None };
+    // The path is UTF-16 but not always at an even offset: match bytes anywhere.
+    let needle: Vec<u8> = "winplace-menu.exe".encode_utf16().flat_map(u16::to_le_bytes).collect();
+    let ours = bytes.windows(needle.len()).any(|w| {
+        w.iter().zip(&needle).all(|(a, b)| a.to_ascii_lowercase() == *b)
+    });
+    if ours {
+        JumpListOwner::Us
+    } else if bytes.len() > 24 {
+        // An empty list is a 12- or 24-byte header.
+        JumpListOwner::App
+    } else {
+        JumpListOwner::None
+    }
+}
+
+/// Shortcuts pinned to the taskbar.
+pub fn pinned_links() -> Vec<PathBuf> {
+    let Some(a) = std::env::var_os("APPDATA") else { return Vec::new() };
+    let dir = PathBuf::from(a).join(r"Microsoft\Internet Explorer\Quick Launch\User Pinned\TaskBar");
+    std::fs::read_dir(dir)
+        .map(|rd| {
+            rd.flatten()
+                .map(|e| e.path())
+                .filter(|p| p.extension().is_some_and(|x| x.eq_ignore_ascii_case("lnk")))
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// Change an existing shortcut's target and arguments, keeping everything
+/// else (name, working folder, hotkey). The icon, taskbar ID and description
+/// (the tooltip) are set only when given.
+pub fn rewrite_link(
+    file: &Path,
+    target: &str,
+    args: &str,
+    icon: Option<(&str, i32)>,
+    aumid: Option<&str>,
+    description: Option<&str>,
+) -> windows::core::Result<()> {
+    unsafe {
+        let link: IShellLinkW = CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER)?;
+        let name = HSTRING::from(file.as_os_str());
+        let pf = link.cast::<IPersistFile>()?;
+        pf.Load(PCWSTR(name.as_ptr()), STGM_READ)?;
+        let t = HSTRING::from(target);
+        link.SetPath(PCWSTR(t.as_ptr()))?;
+        let a = HSTRING::from(args);
+        link.SetArguments(PCWSTR(a.as_ptr()))?;
+        if let Some((path, idx)) = icon {
+            let p = HSTRING::from(path);
+            link.SetIconLocation(PCWSTR(p.as_ptr()), idx)?;
+        }
+        if let Some(id) = aumid {
+            set_aumid(&link, id)?;
+        }
+        if let Some(d) = description {
+            let d = HSTRING::from(d);
+            link.SetDescription(PCWSTR(d.as_ptr()))?;
+        }
+        pf.Save(PCWSTR(name.as_ptr()), true)?;
     }
     Ok(())
 }
@@ -161,7 +317,7 @@ pub fn start_menu_links() -> Vec<PathBuf> {
         let Ok(rd) = std::fs::read_dir(&dir) else { continue };
         for e in rd.flatten() {
             let p = e.path();
-            if p.is_dir() {
+            if e.file_type().is_ok_and(|t| t.is_dir()) {
                 roots.push(p);
             } else if p.extension().is_some_and(|x| x.eq_ignore_ascii_case("lnk")) {
                 out.push(p);
@@ -227,3 +383,4 @@ fn expand_env(s: &str) -> String {
     out.push_str(rest);
     out
 }
+

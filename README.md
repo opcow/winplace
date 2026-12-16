@@ -18,6 +18,7 @@ winplace --x X --y Y [--width W --height H] [--maximize] [options] -- PROGRAM [A
 - `--timeout SECS`: how long to wait for the window to appear (default 20).
 - `--settle MS`: how long to keep correcting the window if the app moves itself (default 2000).
 - `--no-frame-fix`: position the raw window rectangle, including the invisible resize borders of Windows 10 and 11.
+- `--quiet`: show no message box when something goes wrong, for example when the window never appears.
 
 The program has no console window, so you can use it as a shortcut target without a console flashing. Errors and `--help` appear in a message box.
 
@@ -55,10 +56,35 @@ The taskbar ID comes from the window itself, or from the app's package for Store
 
 `winplace-capture` expects `winplace.exe` to be in the same folder.
 
+### `winplace-menu`
+
+Places windows without a terminal, from an icon in the notification area.
+
+Set it up for your account (no administrator rights needed) by double-clicking `winplace-menu.exe`, or by running `winplace-menu --install`. Keep `winplace-menu.exe` and `winplace.exe` in the same folder, and run `--install` again if you move them. Remove it with `winplace-menu --uninstall`; undo your placed apps first if you want their shortcuts back.
+
+**The icon.** Click it (left or right) for its menu. On Windows 11 it may be hidden behind the **^** arrow by the clock; drag it onto the taskbar to keep it in view.
+
+- **Place a window…**: click any window. winplace brings it to the front and asks you to move and size it, then click OK. From then on, the app's shortcuts open it there.
+- **Placed apps**: one submenu per placed app, showing where it opens and which shortcuts were changed, with **Open**, **Change position…** and **Undo**.
+- **Start with Windows**: on after setup.
+- **How winplace works** and **Quit**.
+
+**Right-click menu.** Every shortcut (`.lnk` file) also gets **Place window (winplace)** and **Undo placement (winplace)**, under **Show more options** on Windows 11. They do the same as the icon's menu, for the app that shortcut opens; if the app isn't running, it's opened first.
+
+How it works:
+
+- **Which shortcuts**: winplace finds the app's shortcuts on the taskbar, in both Start menus and on both desktops: those with the window's taskbar ID (AppUserModelID), or else those that start the window's program. All of them are changed together, and the prompt lists them first. If it finds none, pin the app to the taskbar and try again.
+- **Changed, not copied**: each shortcut keeps its name, icon, working folder and taskbar ID, and its target becomes `winplace.exe`. That's why it works for apps like Discord: a second shortcut with the same taskbar ID would be hidden in the Start menu. If the shortcut had no taskbar ID and the window has one, it's added. The shortcut's tooltip says where the window opens.
+- **All-users shortcuts**: changing shortcuts in the all-users Start menu needs administrator rights. Windows asks once for all of them. A few shortcuts that come with Windows, such as Character Map and Registry Editor, are kept open by the system and can't be changed even then. winplace lists them as not changed; pin the app to the taskbar to get a shortcut of your own.
+- **Starting with Windows**: if the app starts at sign-in from a registry Run entry, that entry is changed too, so the window opens in its place at startup as well. A Run entry is the kind of entry Discord, Spotify and Steam use, and it is listed as "Starts with Windows". It then waits up to 120 seconds for the window and shows no error, because startup can be slow. Entries that start the app minimized or in the tray (`--minimized`, `-silent` and similar) are left alone, and the prompt lists them as not changed. Entries for all users need administrator rights, like all-users shortcuts. Apps in the Startup folder are covered by the shortcut rules.
+- **App updates**: some apps, Discord among them, rewrite their own shortcut or startup entry when they update or when you change their "open at startup" setting. If the window stops opening in its place, choose **Change position…** again.
+- **Backups**: the original shortcuts and startup commands are kept in `%LOCALAPPDATA%\winplace\backups` until you undo.
+- **Old taskbar menus**: earlier versions added items to pinned apps' jump lists. `--install` removes them.
+
 ## Build
 
 ```text
 cargo build --release
 ```
 
-The programs are written to `target\release\winplace.exe` and `target\release\winplace-capture.exe`. Windows only.
+The programs are written to `target\release\`: `winplace.exe`, `winplace-capture.exe` and `winplace-menu.exe`. Windows only.
